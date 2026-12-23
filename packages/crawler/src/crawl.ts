@@ -52,6 +52,7 @@ export async function runPrerender(options: RunOptions): Promise<PrerenderResult
   const {
     transport,
     outDir,
+    serverDir,
     mode = "static",
     buildId,
     crawlLinks = true,
@@ -88,6 +89,7 @@ export async function runPrerender(options: RunOptions): Promise<PrerenderResult
     buildId,
     origin,
     outDir,
+    serverDir,
     pages: rendered,
     redirects,
     skipped,

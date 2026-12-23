@@ -46,6 +46,12 @@ export const getPost = query(
 
 Design pages so the crawl exercises the calls the site needs — which happens naturally when pages link to what they use.
 
+### In a hybrid build's own renders
+
+A page the live server renders reads the artifact too, so a first load, a refresh and a navigation all show the same data: what the build saw. So does a call made inside another server function: one that has to check the current record should call an ordinary function. A read that has to be fresher than the last deploy is an ordinary server function, declared `GET` if it should be cacheable.
+
+The build writes the artifacts into the server output as modules (`_prerendered/`), so a host that bundles the server carries them along and no file system is needed. A call with no artifact runs the function. So does a server component whose markup has slots, streamed boundaries or live holes in it: only a component that rendered to plain markup is answered from its artifact.
+
 ## `announceRoutes(router)`
 
 The crawl follows links; a page nothing links to needs announcing. Call this in the app root during render with the `createRouter` instance (or a route-definition tree, with `{ base }`):

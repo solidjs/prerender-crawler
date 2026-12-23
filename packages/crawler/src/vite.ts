@@ -46,7 +46,7 @@ export const PRERENDER_MODE_ENV = "PRERENDER_MODE";
 /** The `import.meta.env` key the plugin defines with the build's `buildId`. */
 export const PRERENDER_BUILD_ENV = "PRERENDER_BUILD";
 
-export interface PrerenderPluginOptions extends PrerenderOptions {
+export interface PrerenderPluginOptions extends Omit<PrerenderOptions, "serverDir"> {
   /**
    * Path (relative to the project root) of the built module exporting the
    * request handler — `handleRequest`, `fetch`, or `default.fetch`.
@@ -77,6 +77,14 @@ export function prerender(options: PrerenderPluginOptions = {}): Plugin {
   // `prerender()`) more than once, and every instance must agree.
   const buildId = options.buildId ?? (processBuild[BUILD_ID] ??= mintBuildId());
 
+  const integrations = options.integrations ?? [];
+  // the trailing colon keeps one placeholder from being a prefix of another
+  const serverModules = integrations
+    .flatMap(integration => integration.serverModule ?? [])
+    .map((module, index) => ({ ...module, placeholder: `prerender-server-module:${index}:` }));
+  const serverDirs = new Set<string>();
+  const bundled: Record<string, string> = Object.assign({}, ...integrations.map(i => i.bundle));
+
   return {
     name: "prerender",
     apply: "build",
@@ -91,6 +99,40 @@ export function prerender(options: PrerenderPluginOptions = {}): Plugin {
           [`import.meta.env.${PRERENDER_BUILD_ENV}`]: JSON.stringify(buildId)
         }
       };
+    },
+    configEnvironment(name, config) {
+      if ((config.consumer ?? (name === "client" ? "client" : "server")) === "server")
+        return { resolve: { noExternal: Object.keys(bundled) } };
+    },
+    // External, not a chunk: a build without code splitting (a worker target)
+    // would inline a chunk, and the file written later would never be read.
+    resolveId: {
+      order: "pre",
+      handler(id, importer) {
+        if (this.environment.config.consumer !== "server") return;
+        const module = serverModules.find(module => module.specifier === id);
+        if (module) return { id: module.placeholder, external: true };
+        if (Object.hasOwn(bundled, id))
+          return this.resolve(bundled[id], importer, { skipSelf: true });
+      }
+    },
+    generateBundle(output, bundle) {
+      if (output.dir && this.environment.config.consumer === "server")
+        serverDirs.add(path.resolve(this.environment.config.root, output.dir));
+      for (const { placeholder, filename } of serverModules) {
+        let used = false;
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== "chunk" || !chunk.code.includes(placeholder)) continue;
+          used = true;
+          const relative = path.posix.relative(path.posix.dirname(chunk.fileName), filename);
+          chunk.code = chunk.code.replaceAll(
+            placeholder,
+            relative.startsWith("../") ? relative : "./" + relative
+          );
+        }
+        if (used)
+          this.emitFile({ type: "asset", fileName: filename, source: "export default {};\n" });
+      }
     },
     buildApp: {
       order: "post",
@@ -116,6 +158,11 @@ export function prerender(options: PrerenderPluginOptions = {}): Plugin {
         const entry = options.serverEntry
           ? path.resolve(root, options.serverEntry)
           : path.join(ssrOut, "server.js");
+        // the entry may come from a server environment other than `ssr`
+        const serverOut =
+          [...serverDirs]
+            .filter(dir => entry.startsWith(dir + path.sep))
+            .sort((a, b) => b.length - a.length)[0] ?? ssrOut;
 
         let transport;
         try {
@@ -134,7 +181,8 @@ export function prerender(options: PrerenderPluginOptions = {}): Plugin {
           mode,
           buildId,
           transport,
-          outDir: clientOut
+          outDir: clientOut,
+          serverDir: serverOut
         });
 
         const written = result.pages.filter(page => page.emitted).length;

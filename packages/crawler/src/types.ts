@@ -116,6 +116,8 @@ export interface PrerenderContext {
   buildId: string | undefined;
   origin: string;
   outDir: string;
+  /** The server build's output directory, when a bundler integration drives the run. */
+  serverDir?: string;
   /** Every page rendered so far — complete by `teardown`. Live view; do not mutate. */
   pages: readonly RenderedPage[];
   /** Every redirect observed so far — complete by `teardown`. Live view; do not mutate. */
@@ -169,9 +171,25 @@ export interface PrerenderIntegration {
    * engine itself; reserved for bundler plugins built on it.
    */
   client?: string;
+  /**
+   * Packages a bundler integration compiles into the SERVER build instead of
+   * leaving external, for runtime halves that read `import.meta.env`. Each
+   * maps to the specifier of its server half: a worker target resolves with
+   * the `browser` condition, which would pick the client's.
+   */
+  bundle?: Readonly<Record<string, string>>;
+  /**
+   * A module of the server build this integration writes in `teardown`, once
+   * the crawl has produced its contents. A bundler integration points imports
+   * of `specifier` at `filename` in the server output, where it puts an empty
+   * stand-in, so hosts that bundle the server follow the import like any other.
+   */
+  serverModule?: { readonly specifier: string; readonly filename: string };
 }
 
 export interface PrerenderOptions {
+  /** Handed to integrations as `context.serverDir`. */
+  serverDir?: string;
   /** See `PrerenderMode`. Decides the `emitPages` default. @default "static" */
   mode?: PrerenderMode;
   /**
