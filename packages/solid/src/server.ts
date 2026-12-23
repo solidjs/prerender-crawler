@@ -4,11 +4,13 @@
 // the crawl — see ./integration.ts), every executed call is delivered to it as
 // (id, args, settled value, GET address), and the delivery is AWAITED so a
 // page's render does not finish before its artifacts are safely captured.
-// Without a sink — dev SSR, a live production server — the wrapper is
-// call-through: the function runs in-process like any direct SSR call.
+// Without a sink, a hybrid build's server answers from the artifact (see
+// ./saved.ts); anywhere else — dev SSR, a call the build never made — the
+// function runs in-process like any direct SSR call.
 import {
   GET,
   SERVER_FUNCTION_INVOKE,
+  createServerReference,
   getServerFunctionMetadata,
   isServerFunction,
   serverFunctionUrl
@@ -19,6 +21,7 @@ import { announcePages } from "prerender-crawler/announce";
 import { solidRouterPages, tanstackRouterPages } from "./routers.ts";
 import type { SolidRouteLike, SolidRouterLike, TanStackRouterLike } from "./routers.ts";
 import { CAPTURE_SINK, PRERENDERED_META_KEY } from "./shared.ts";
+import { readSaved } from "./saved.ts";
 import type { AnnounceRoutesOptions, CaptureSink, PrerenderedFunction } from "./shared.ts";
 
 export { staticArtifactPath, staticCallKey } from "./shared.ts";
@@ -82,8 +85,9 @@ const addressOf = serverFunctionUrl as (fn: unknown, ...args: readonly unknown[]
 
 /**
  * Declares a server function PRERENDERED — the server half. Calling the
- * reference during SSR runs the function in-process exactly like a direct
- * server-function call; during prerendering (when the prerender
+ * reference during SSR in a hybrid build answers from the call's artifact,
+ * and otherwise (no artifact, no prerendered build) runs the function
+ * in-process like a direct call; during prerendering (when the prerender
  * integration has installed its capture sink) each call's settled result
  * is additionally captured as a static artifact keyed by the call's
  * identity. The declaration implies `GET` — it registers the id's GET
@@ -106,8 +110,21 @@ export function prerendered<A extends readonly unknown[], R>(
   const id: string = source.id;
 
   const run = async (args: A, options?: unknown) => {
-    const value = await source[SERVER_FUNCTION_INVOKE](args, options);
     const sink = (globalThis as { [CAPTURE_SINK]?: CaptureSink })[CAPTURE_SINK];
+    if (!sink && import.meta.env?.PRERENDER_MODE === "hybrid") {
+      const saved = await readSaved(
+        id,
+        args,
+        import.meta.env.PRERENDER_BUILD as string | undefined
+      );
+      if (saved) {
+        // a reference with the same id, so the runtime treats the saved
+        // answer exactly as it would the function's own
+        const answer: any = createServerReference({ id, fn: () => saved.value } as any);
+        return (await answer[SERVER_FUNCTION_INVOKE](args, options)) as Awaited<R>;
+      }
+    }
+    const value = await source[SERVER_FUNCTION_INVOKE](args, options);
     // awaited so the render that triggered the call cannot outrun the
     // capture. The address is resolved here, in the app's realm, where the
     // endpoint is configured: it is what the client's own call requests.

@@ -31,6 +31,14 @@
         "default": "./dist/server.js"
       }
     },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./answers": {
+      "types": "./dist/answers.d.ts",
+      "default": "./dist/answers.js"
+    },
     "./integration": {
       "types": "./dist/integration.d.ts",
       "default": "./dist/integration.js"

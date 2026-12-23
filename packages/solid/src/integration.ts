@@ -45,6 +45,9 @@ export interface ServerFunctionsIntegration extends PrerenderIntegration {
 /** Where `@solidjs/vite-plugin` persists the client build's server-function manifest. */
 const MANIFEST_PATH = ".vite/solid-server-functions.json";
 
+/** Where the server build keeps the artifacts its own renders read. */
+const ANSWERS_FILE = "_prerendered/index.mjs";
+
 /** The manifest's shape (see `PersistedServerFunctionManifest` in `@solidjs/vite-plugin`). */
 interface PersistedManifest {
   modules: string[];
@@ -69,17 +72,22 @@ export function serverFunctions(
   // artifact filename -> the GET address its call requests; one entry per
   // call identity however many pages make the call
   const calls = new Map<string, string>();
+  // calls that answered with a Response: a page needs that object, which the wire format drops
+  const responses = new Set<string>();
   const captured = new Set<string>();
   const globals = globalThis as { [CAPTURE_SINK]?: CaptureSink };
   return {
     name: "solid:server-functions",
     captured,
+    bundle: { "@solidjs/prerender": "@solidjs/prerender/server" },
+    serverModule: { specifier: "@solidjs/prerender/answers", filename: ANSWERS_FILE },
     setup(context) {
       globals[CAPTURE_SINK] = {
-        capture(id, args, _value, url) {
+        capture(id, args, value, url) {
           captured.add(id);
           const filename = staticArtifactPathSync(id, args, context.buildId);
           if (!calls.has(filename)) calls.set(filename, url);
+          if (value instanceof Response) responses.add(filename);
         }
       };
     },
@@ -88,6 +96,8 @@ export function serverFunctions(
       // that run is not a page's call
       delete globals[CAPTURE_SINK];
       guard(context, captured, options.uncaptured);
+      const serverReads = context.mode === "hybrid" && context.serverDir !== undefined;
+      const answers = new Map<string, string>();
       for (const [filename, url] of calls) {
         const response = await context.fetch(url);
         if (!response.ok) {
@@ -98,10 +108,39 @@ export function serverFunctions(
               `the crawl's requests differently.`
           );
         }
-        context.emitFile({ filename, contents: await encodeArtifact(response) });
+        const contents = await encodeArtifact(response);
+        context.emitFile({ filename, contents });
+        if (!serverReads || responses.has(filename)) continue;
+        try {
+          answers.set(filename, new TextDecoder("utf-8", { fatal: true }).decode(contents));
+        } catch {
+          // a binary body has no spelling as a string: the server runs that call
+        }
       }
+      if (serverReads) emitAnswers(context, answers);
     }
   };
+}
+
+/** Writes the artifacts the server reads as modules of the server build, one per call. */
+function emitAnswers(context: PrerenderContext, answers: ReadonlyMap<string, string>) {
+  // relative, so a report of the emitted files names no path of this machine
+  const dir = path
+    .relative(context.outDir, path.resolve(context.serverDir!, path.dirname(ANSWERS_FILE)))
+    .replaceAll("\\", "/");
+  const entries: string[] = [];
+  for (const [filename, text] of answers) {
+    const file = path.basename(filename, ".txt") + ".mjs";
+    context.emitFile({
+      filename: `${dir}/${file}`,
+      contents: `export default ${JSON.stringify(text)};\n`
+    });
+    entries.push(`  ${JSON.stringify(filename)}: () => import(${JSON.stringify("./" + file)})`);
+  }
+  context.emitFile({
+    filename: `${dir}/${path.basename(ANSWERS_FILE)}`,
+    contents: `export default {\n${entries.join(",\n")}\n};\n`
+  });
 }
 
 /**
